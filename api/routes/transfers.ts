@@ -1,0 +1,255 @@
+import { Router, Request, Response } from 'express';
+import prisma from '../lib/prisma';
+import { authenticateToken, requireRole } from '../middleware/auth';
+
+const router = Router();
+
+function generateTransferNo() {
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
+  const random = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
+  return `TRF${dateStr}${random}`;
+}
+
+router.get('/', authenticateToken, requireRole('hq_admin', 'store_manager'), async (req: Request, res: Response) => {
+  try {
+    const user = req.user!;
+    const { status, type, page = 1, pageSize = 20 } = req.query;
+    const skip = (Number(page) - 1) * Number(pageSize);
+
+    const where: any = {};
+    if (user.role !== 'hq_admin' && user.storeId) {
+      if (type === 'out') {
+        where.fromStoreId = user.storeId;
+      } else if (type === 'in') {
+        where.toStoreId = user.storeId;
+      } else {
+        where.OR = [{ fromStoreId: user.storeId }, { toStoreId: user.storeId }];
+      }
+    }
+    if (status) where.status = String(status);
+
+    const [transfers, total] = await Promise.all([
+      prisma.transfer.findMany({
+        where,
+        include: {
+          items: true,
+          fromStore: { select: { name: true } },
+          toStore: { select: { name: true } },
+        },
+        skip,
+        take: Number(pageSize),
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.transfer.count({ where }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        list: transfers.map(t => ({
+          id: t.id,
+          transferNo: t.transferNo,
+          fromStoreId: t.fromStoreId,
+          fromStoreName: t.fromStore?.name,
+          toStoreId: t.toStoreId,
+          toStoreName: t.toStore?.name,
+          status: t.status,
+          itemCount: t.items.length,
+          totalQuantity: t.items.reduce((sum, item) => sum + item.quantity, 0),
+          createdAt: t.createdAt.toISOString(),
+          confirmedAt: t.confirmedAt?.toISOString(),
+        })),
+        total,
+        page: Number(page),
+        pageSize: Number(pageSize),
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: '获取调拨列表失败' });
+  }
+});
+
+router.get('/pending/count', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
+  try {
+    const user = req.user!;
+    const count = await prisma.transfer.count({
+      where: {
+        toStoreId: user.storeId,
+        status: 'pending',
+      },
+    });
+    res.json({ success: true, data: count });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: '获取待确认数量失败' });
+  }
+});
+
+router.post('/', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
+  try {
+    const user = req.user!;
+    const { toStoreId, items } = req.body;
+
+    if (!user.storeId) {
+      return res.status(400).json({ success: false, message: '用户不属于任何门店' });
+    }
+
+    if (user.storeId === toStoreId) {
+      return res.status(400).json({ success: false, message: '不能调入本门店' });
+    }
+
+    for (const item of items) {
+      const storeProduct = await prisma.storeProduct.findUnique({
+        where: {
+          storeId_productId: {
+            storeId: user.storeId,
+            productId: item.productId,
+          },
+        },
+      });
+      if (!storeProduct || storeProduct.stock < item.quantity) {
+        return res.status(400).json({ success: false, message: `商品 ${item.productName} 库存不足` });
+      }
+    }
+
+    const transferNo = generateTransferNo();
+
+    const transfer = await prisma.transfer.create({
+      data: {
+        transferNo,
+        fromStoreId: user.storeId,
+        toStoreId,
+        items: {
+          create: items.map((item: any) => ({
+            productId: item.productId,
+            productName: item.productName,
+            quantity: item.quantity,
+          })),
+        },
+      },
+      include: { items: true },
+    });
+
+    res.json({ success: true, data: transfer });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: '创建调拨失败' });
+  }
+});
+
+router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+
+    const transfer = await prisma.transfer.findUnique({
+      where: { id: Number(id) },
+      include: { items: true },
+    });
+
+    if (!transfer) {
+      return res.status(404).json({ success: false, message: '调拨单不存在' });
+    }
+
+    if (transfer.toStoreId !== user.storeId) {
+      return res.status(403).json({ success: false, message: '权限不足' });
+    }
+
+    if (transfer.status !== 'pending') {
+      return res.status(400).json({ success: false, message: '调拨单状态不正确' });
+    }
+
+    for (const item of transfer.items) {
+      await prisma.storeProduct.updateMany({
+        where: {
+          storeId: transfer.fromStoreId,
+          productId: item.productId,
+        },
+        data: {
+          stock: { decrement: item.quantity },
+          updatedAt: new Date(),
+        },
+      });
+
+      const targetProduct = await prisma.storeProduct.findUnique({
+        where: {
+          storeId_productId: {
+            storeId: transfer.toStoreId,
+            productId: item.productId,
+          },
+        },
+      });
+
+      if (targetProduct) {
+        await prisma.storeProduct.update({
+          where: { id: targetProduct.id },
+          data: {
+            stock: { increment: item.quantity },
+            updatedAt: new Date(),
+          },
+        });
+      } else {
+        await prisma.storeProduct.create({
+          data: {
+            storeId: transfer.toStoreId,
+            productId: item.productId,
+            stock: item.quantity,
+          },
+        });
+      }
+    }
+
+    const updated = await prisma.transfer.update({
+      where: { id: Number(id) },
+      data: {
+        status: 'completed',
+        confirmedAt: new Date(),
+      },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: '确认调拨失败' });
+  }
+});
+
+router.put('/:id/reject', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+
+    const transfer = await prisma.transfer.findUnique({
+      where: { id: Number(id) },
+    });
+
+    if (!transfer) {
+      return res.status(404).json({ success: false, message: '调拨单不存在' });
+    }
+
+    if (transfer.toStoreId !== user.storeId) {
+      return res.status(403).json({ success: false, message: '权限不足' });
+    }
+
+    if (transfer.status !== 'pending') {
+      return res.status(400).json({ success: false, message: '调拨单状态不正确' });
+    }
+
+    const updated = await prisma.transfer.update({
+      where: { id: Number(id) },
+      data: {
+        status: 'rejected',
+        confirmedAt: new Date(),
+      },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: '拒绝调拨失败' });
+  }
+});
+
+export default router;

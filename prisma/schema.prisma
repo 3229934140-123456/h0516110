@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model User {
+  id            Int       @id @default(autoincrement())
+  username      String    @unique
+  passwordHash  String
+  role          String
+  storeId       Int?
+  name          String
+  phone         String?
+  status        String    @default("active")
+  createdAt     DateTime  @default(now())
+  store         Store?    @relation(fields: [storeId], references: [id])
+  orders        Order[]
+}
+
+model Store {
+  id          Int              @id @default(autoincrement())
+  name        String
+  address     String?
+  area        String?
+  manager     String?
+  phone       String?
+  status      String           @default("open")
+  createdAt   DateTime         @default(now())
+  users       User[]
+  products    StoreProduct[]
+  orders      Order[]
+  transfersFrom Transfer[]     @relation("FromStore")
+  transfersTo   Transfer[]     @relation("ToStore")
+  reconciliations Reconciliation[]
+}
+
+model Product {
+  id          Int              @id @default(autoincrement())
+  barcode     String           @unique
+  name        String
+  category    String?
+  unit        String           @default("个")
+  basePrice   Decimal
+  image       String?
+  description String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @default(now())
+  storeProducts StoreProduct[]
+  orderItems  OrderItem[]
+  transferItems TransferItem[]
+}
+
+model StoreProduct {
+  id              Int       @id @default(autoincrement())
+  storeId         Int
+  productId       Int
+  stock           Int       @default(0)
+  promotionPrice  Decimal?
+  updatedAt       DateTime  @default(now())
+  store           Store     @relation(fields: [storeId], references: [id])
+  product         Product   @relation(fields: [productId], references: [id])
+  @@unique([storeId, productId])
+}
+
+model Order {
+  id              Int         @id @default(autoincrement())
+  orderNo         String      @unique
+  storeId         Int
+  cashierId       Int
+  totalAmount     Decimal
+  discountAmount  Decimal     @default(0)
+  actualAmount    Decimal
+  paymentMethod   String
+  customerPhone   String?
+  receiptType     String      @default("print")
+  createdAt       DateTime    @default(now())
+  store           Store       @relation(fields: [storeId], references: [id])
+  cashier         User        @relation(fields: [cashierId], references: [id])
+  items           OrderItem[]
+}
+
+model OrderItem {
+  id          Int     @id @default(autoincrement())
+  orderId     Int
+  productId   Int
+  productName String
+  quantity    Int
+  unitPrice   Decimal
+  subtotal    Decimal
+  order       Order   @relation(fields: [orderId], references: [id])
+  product     Product @relation(fields: [productId], references: [id])
+}
+
+model Transfer {
+  id           Int            @id @default(autoincrement())
+  transferNo   String         @unique
+  fromStoreId  Int
+  toStoreId    Int
+  status       String         @default("pending")
+  createdAt    DateTime       @default(now())
+  confirmedAt  DateTime?
+  fromStore    Store          @relation("FromStore", fields: [fromStoreId], references: [id])
+  toStore      Store          @relation("ToStore", fields: [toStoreId], references: [id])
+  items        TransferItem[]
+}
+
+model TransferItem {
+  id          Int      @id @default(autoincrement())
+  transferId  Int
+  productId   Int
+  productName String
+  quantity    Int
+  transfer    Transfer @relation(fields: [transferId], references: [id])
+  product     Product  @relation(fields: [productId], references: [id])
+}
+
+model Reconciliation {
+  id                 Int      @id @default(autoincrement())
+  storeId            Int
+  reconciliationDate DateTime
+  systemAmount       Decimal
+  actualAmount       Decimal
+  difference         Decimal
+  differenceReason   String?
+  status             String   @default("pending")
+  createdAt          DateTime @default(now())
+  store              Store    @relation(fields: [storeId], references: [id])
+  @@unique([storeId, reconciliationDate])
+}
