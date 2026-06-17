@@ -47,6 +47,7 @@ model Product {
   basePrice   Decimal
   image       String?
   description String?
+  status      String           @default("active")
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @default(now())
   storeProducts StoreProduct[]

@@ -21,48 +21,84 @@ router.post('/', authenticateToken, requireRole('store_manager', 'cashier'), asy
       return res.status(400).json({ success: false, message: '用户不属于任何门店' });
     }
 
-    const orderNo = generateOrderNo();
+    if (!items || items.length === 0) {
+      return res.status(400).json({ success: false, message: '订单商品不能为空' });
+    }
 
-    const order = await prisma.order.create({
-      data: {
-        orderNo,
-        storeId: user.storeId,
-        cashierId: user.id,
-        totalAmount,
-        discountAmount,
-        actualAmount,
-        paymentMethod,
-        customerPhone,
-        receiptType,
-        items: {
-          create: items.map((item: any) => ({
-            productId: item.productId,
-            productName: item.productName,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            subtotal: item.subtotal,
-          })),
-        },
-      },
-      include: {
-        items: true,
-        cashier: { select: { name: true } },
-        store: { select: { name: true } },
-      },
-    });
+    const insufficientItems: string[] = [];
 
     for (const item of items) {
-      await prisma.storeProduct.updateMany({
+      const storeProduct = await prisma.storeProduct.findUnique({
         where: {
-          storeId: user.storeId,
-          productId: item.productId,
-        },
-        data: {
-          stock: { decrement: item.quantity },
-          updatedAt: new Date(),
+          storeId_productId: {
+            storeId: user.storeId,
+            productId: item.productId,
+          },
         },
       });
+      if (!storeProduct || storeProduct.stock < item.quantity) {
+        insufficientItems.push(`${item.productName}（库存: ${storeProduct?.stock || 0}，需要: ${item.quantity}）`);
+      }
     }
+
+    if (insufficientItems.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `以下商品库存不足：${insufficientItems.join('；')}，请调整数量后重试`,
+      });
+    }
+
+    const order = await prisma.$transaction(async (tx) => {
+      for (const item of items) {
+        const updated = await tx.storeProduct.updateMany({
+          where: {
+            storeId: user.storeId,
+            productId: item.productId,
+            stock: { gte: item.quantity },
+          },
+          data: {
+            stock: { decrement: item.quantity },
+            updatedAt: new Date(),
+          },
+        });
+
+        if (updated.count === 0) {
+          throw new Error(`商品 ${item.productName} 库存不足，可能已被其他订单占用`);
+        }
+      }
+
+      const orderNo = generateOrderNo();
+
+      const newOrder = await tx.order.create({
+        data: {
+          orderNo,
+          storeId: user.storeId,
+          cashierId: user.id,
+          totalAmount,
+          discountAmount,
+          actualAmount,
+          paymentMethod,
+          customerPhone,
+          receiptType,
+          items: {
+            create: items.map((item: any) => ({
+              productId: item.productId,
+              productName: item.productName,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              subtotal: item.subtotal,
+            })),
+          },
+        },
+        include: {
+          items: true,
+          cashier: { select: { name: true } },
+          store: { select: { name: true } },
+        },
+      });
+
+      return newOrder;
+    });
 
     const io = req.app.get('io');
     if (io) {
@@ -83,6 +119,7 @@ router.post('/', authenticateToken, requireRole('store_manager', 'cashier'), asy
         discountAmount: Number(order.discountAmount),
         actualAmount: Number(order.actualAmount),
         paymentMethod: order.paymentMethod,
+        customerPhone: order.customerPhone,
         receiptType: order.receiptType,
         createdAt: order.createdAt.toISOString(),
         items: order.items.map((item: any) => ({
@@ -96,8 +133,11 @@ router.post('/', authenticateToken, requireRole('store_manager', 'cashier'), asy
         storeName: order.store?.name,
       },
     });
-  } catch (err) {
+  } catch (err: any) {
     console.error(err);
+    if (err.message?.includes('库存不足')) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     res.status(500).json({ success: false, message: '创建订单失败' });
   }
 });

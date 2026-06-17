@@ -64,16 +64,19 @@ const StoreTransfer: React.FC = () => {
     try {
       setLoading(true);
       const [outgoingRes, incomingRes, storesRes, productsRes] = await Promise.all([
-        api.get('/transfers/outgoing'),
-        api.get('/transfers/incoming'),
+        api.get('/transfers', { params: { type: 'out', pageSize: 200 } }),
+        api.get('/transfers', { params: { type: 'in', pageSize: 200 } }),
         api.get('/stores'),
-        api.get('/store-products'),
+        api.get('/store-products', { params: { pageSize: 200 } }),
       ]);
 
-      setOutgoingTransfers(outgoingRes.data.data || []);
-      setIncomingTransfers(incomingRes.data.data || []);
+      const outResult = outgoingRes.data.data;
+      const inResult = incomingRes.data.data;
+      setOutgoingTransfers(Array.isArray(outResult) ? outResult : (outResult?.list || []));
+      setIncomingTransfers(Array.isArray(inResult) ? inResult : (inResult?.list || []));
       setStores(storesRes.data.data || []);
-      setProducts(productsRes.data.data || []);
+      const prodResult = productsRes.data.data;
+      setProducts(Array.isArray(prodResult) ? prodResult : (prodResult?.list || []));
     } catch (err) {
       message.error('获取数据失败');
     } finally {

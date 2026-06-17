@@ -44,8 +44,10 @@ const StoreInventory: React.FC = () => {
   const fetchProducts = async () => {
     try {
       setLoading(true);
-      const response = await api.get('/store-products');
-      setProducts(response.data.data || []);
+      const response = await api.get('/store-products', { params: { pageSize: 200 } });
+      const result = response.data.data;
+      const list = Array.isArray(result) ? result : (result?.list || []);
+      setProducts(list);
     } catch (err) {
       message.error('获取库存列表失败');
     } finally {
@@ -67,7 +69,7 @@ const StoreInventory: React.FC = () => {
       setSaving(true);
 
       await api.put(`/store-products/${editingProduct?.id}/promotion`, {
-        promotionPrice: values.promotionPrice,
+        promotionPrice: values.promotionPrice ?? null,
       });
 
       message.success('促销价设置成功');

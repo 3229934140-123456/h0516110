@@ -48,8 +48,10 @@ const StoreReconciliation: React.FC = () => {
   const fetchReconciliations = async () => {
     try {
       setLoading(true);
-      const response = await api.get('/reconciliations');
-      setReconciliations(response.data.data || []);
+      const response = await api.get('/reconciliations', { params: { pageSize: 200 } });
+      const result = response.data.data;
+      const list = Array.isArray(result) ? result : (result?.list || []);
+      setReconciliations(list);
     } catch (err) {
       message.error('获取对账记录失败');
     } finally {
@@ -61,7 +63,20 @@ const StoreReconciliation: React.FC = () => {
     try {
       const dateStr = date.format('YYYY-MM-DD');
       const response = await api.get(`/reconciliations/system-amount?date=${dateStr}`);
-      setSystemAmount(response.data.data || 0);
+      const data = response.data.data;
+      setSystemAmount(data?.systemAmount || 0);
+
+      if (data?.existing) {
+        form.setFieldsValue({
+          actualAmount: data.existing.actualAmount,
+          differenceReason: data.existing.differenceReason,
+        });
+      } else {
+        form.setFieldsValue({
+          actualAmount: undefined,
+          differenceReason: undefined,
+        });
+      }
     } catch (err) {
       message.error('获取系统金额失败');
     }

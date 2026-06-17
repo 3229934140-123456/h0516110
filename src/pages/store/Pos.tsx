@@ -69,8 +69,10 @@ const StorePos: React.FC = () => {
   const fetchProducts = async () => {
     try {
       setLoading(true);
-      const response = await api.get('/store-products');
-      setProducts(response.data.data || []);
+      const response = await api.get('/store-products', { params: { pageSize: 200 } });
+      const result = response.data.data;
+      const list = Array.isArray(result) ? result : (result?.list || []);
+      setProducts(list);
     } catch (err) {
       message.error('获取商品列表失败');
     } finally {
@@ -174,6 +176,7 @@ const StorePos: React.FC = () => {
       fetchProducts();
     } catch (err: any) {
       message.error(err.response?.data?.message || '支付失败');
+      fetchProducts();
     } finally {
       setPaying(false);
     }
@@ -199,10 +202,10 @@ const StorePos: React.FC = () => {
         </head>
         <body>
           <div class="header">
-            <div class="store-name">${order.store?.name || '门店'}</div>
+            <div class="store-name">${order.storeName || order.store?.name || '门店'}</div>
             <div>小票号: ${order.orderNo}</div>
             <div>时间: ${new Date(order.createdAt).toLocaleString('zh-CN')}</div>
-            <div>收银员: ${order.cashier?.name || ''}</div>
+            <div>收银员: ${order.cashierName || order.cashier?.name || ''}</div>
           </div>
           <div class="divider"></div>
           ${order.items.map((item) => `
@@ -625,7 +628,7 @@ const StorePos: React.FC = () => {
         {lastOrder && (
           <div className="bg-gray-50 p-4 rounded-lg">
             <div className="text-center mb-4">
-              <div className="text-lg font-bold">{lastOrder.store?.name}</div>
+              <div className="text-lg font-bold">{lastOrder.storeName || lastOrder.store?.name}</div>
               <div className="text-sm text-gray-500">单号: {lastOrder.orderNo}</div>
             </div>
             <div className="border-t border-dashed my-3"></div>

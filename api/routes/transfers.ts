@@ -51,10 +51,11 @@ router.get('/', authenticateToken, requireRole('hq_admin', 'store_manager'), asy
           id: t.id,
           transferNo: t.transferNo,
           fromStoreId: t.fromStoreId,
-          fromStoreName: t.fromStore?.name,
+          fromStore: t.fromStore,
           toStoreId: t.toStoreId,
-          toStoreName: t.toStore?.name,
+          toStore: t.toStore,
           status: t.status,
+          items: t.items,
           itemCount: t.items.length,
           totalQuantity: t.items.reduce((sum, item) => sum + item.quantity, 0),
           createdAt: t.createdAt.toISOString(),
@@ -162,51 +163,75 @@ router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async
     }
 
     for (const item of transfer.items) {
-      await prisma.storeProduct.updateMany({
-        where: {
-          storeId: transfer.fromStoreId,
-          productId: item.productId,
-        },
-        data: {
-          stock: { decrement: item.quantity },
-          updatedAt: new Date(),
-        },
-      });
-
-      const targetProduct = await prisma.storeProduct.findUnique({
+      const fromStoreProduct = await prisma.storeProduct.findUnique({
         where: {
           storeId_productId: {
-            storeId: transfer.toStoreId,
+            storeId: transfer.fromStoreId,
             productId: item.productId,
           },
         },
       });
-
-      if (targetProduct) {
-        await prisma.storeProduct.update({
-          where: { id: targetProduct.id },
-          data: {
-            stock: { increment: item.quantity },
-            updatedAt: new Date(),
-          },
-        });
-      } else {
-        await prisma.storeProduct.create({
-          data: {
-            storeId: transfer.toStoreId,
-            productId: item.productId,
-            stock: item.quantity,
-          },
+      if (!fromStoreProduct || fromStoreProduct.stock < item.quantity) {
+        return res.status(400).json({
+          success: false,
+          message: `商品 ${item.productName} 在调出门店库存不足（当前库存: ${fromStoreProduct?.stock || 0}，需调出: ${item.quantity}）`,
         });
       }
     }
 
-    const updated = await prisma.transfer.update({
+    await prisma.$transaction(async (tx) => {
+      for (const item of transfer.items) {
+        await tx.storeProduct.updateMany({
+          where: {
+            storeId: transfer.fromStoreId,
+            productId: item.productId,
+          },
+          data: {
+            stock: { decrement: item.quantity },
+            updatedAt: new Date(),
+          },
+        });
+
+        const targetProduct = await tx.storeProduct.findUnique({
+          where: {
+            storeId_productId: {
+              storeId: transfer.toStoreId,
+              productId: item.productId,
+            },
+          },
+        });
+
+        if (targetProduct) {
+          await tx.storeProduct.update({
+            where: { id: targetProduct.id },
+            data: {
+              stock: { increment: item.quantity },
+              updatedAt: new Date(),
+            },
+          });
+        } else {
+          await tx.storeProduct.create({
+            data: {
+              storeId: transfer.toStoreId,
+              productId: item.productId,
+              stock: item.quantity,
+            },
+          });
+        }
+      }
+
+      await tx.transfer.update({
+        where: { id: Number(id) },
+        data: {
+          status: 'completed',
+          confirmedAt: new Date(),
+        },
+      });
+    });
+
+    const updated = await prisma.transfer.findUnique({
       where: { id: Number(id) },
-      data: {
-        status: 'completed',
-        confirmedAt: new Date(),
-      },
+      include: { items: true, fromStore: { select: { name: true } }, toStore: { select: { name: true } } },
     });
 
     res.json({ success: true, data: updated });

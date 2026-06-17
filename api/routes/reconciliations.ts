@@ -4,12 +4,71 @@ import { authenticateToken, requireRole } from '../middleware/auth';
 
 const router = Router();
 
+router.get('/system-amount', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
+  try {
+    const user = req.user!;
+    const { date } = req.query;
+
+    if (!date) {
+      return res.status(400).json({ success: false, message: '缺少日期参数' });
+    }
+
+    const dateStr = String(date);
+    const startOfDay = new Date(dateStr + 'T00:00:00');
+    const endOfDay = new Date(dateStr + 'T23:59:59');
+
+    const orders = await prisma.order.findMany({
+      where: {
+        storeId: user.storeId,
+        createdAt: { gte: startOfDay, lte: endOfDay },
+      },
+      select: { actualAmount: true, paymentMethod: true },
+    });
+
+    const systemAmount = orders.reduce((sum, order) => sum + Number(order.actualAmount), 0);
+    const paymentStats = orders.reduce((stats, order) => {
+      stats[order.paymentMethod] = (stats[order.paymentMethod] || 0) + Number(order.actualAmount);
+      return stats;
+    }, {} as Record<string, number>);
+
+    const existing = await prisma.reconciliation.findUnique({
+      where: {
+        storeId_reconciliationDate: {
+          storeId: user.storeId!,
+          reconciliationDate: new Date(dateStr),
+        },
+      },
+    });
+
+    res.json({
+      success: true,
+      data: {
+        date: dateStr,
+        systemAmount,
+        orderCount: orders.length,
+        paymentStats,
+        existing: existing ? {
+          id: existing.id,
+          systemAmount: Number(existing.systemAmount),
+          actualAmount: Number(existing.actualAmount),
+          difference: Number(existing.difference),
+          differenceReason: existing.differenceReason,
+          status: existing.status,
+        } : null,
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: '获取系统金额失败' });
+  }
+});
+
 router.get('/today', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
   try {
     const user = req.user!;
     const today = new Date().toISOString().slice(0, 10);
 
-    const startOfDay = new Date(today);
+    const startOfDay = new Date(today + 'T00:00:00');
     const endOfDay = new Date(today + 'T23:59:59');
 
     const orders = await prisma.order.findMany({
@@ -60,28 +119,23 @@ router.get('/today', authenticateToken, requireRole('store_manager'), async (req
 router.post('/', authenticateToken, requireRole('store_manager'), async (req: Request, res: Response) => {
   try {
     const user = req.user!;
-    const { actualAmount, differenceReason } = req.body;
+    const { reconciliationDate, systemAmount, actualAmount, difference, differenceReason } = req.body;
 
-    const today = new Date().toISOString().slice(0, 10);
-    const startOfDay = new Date(today);
-    const endOfDay = new Date(today + 'T23:59:59');
+    if (actualAmount === undefined || actualAmount === null) {
+      return res.status(400).json({ success: false, message: '请输入实收金额' });
+    }
 
-    const orders = await prisma.order.findMany({
-      where: {
-        storeId: user.storeId,
-        createdAt: { gte: startOfDay, lte: endOfDay },
-      },
-      select: { actualAmount: true },
-    });
+    const dateStr = reconciliationDate || new Date().toISOString().slice(0, 10);
 
-    const systemAmount = orders.reduce((sum, order) => sum + Number(order.actualAmount), 0);
-    const difference = Number(actualAmount) - systemAmount;
+    if (Math.abs(difference) > 0 && (!differenceReason || !differenceReason.trim())) {
+      return res.status(400).json({ success: false, message: '存在差额，请填写差异说明' });
+    }
 
     const existing = await prisma.reconciliation.findUnique({
       where: {
         storeId_reconciliationDate: {
           storeId: user.storeId!,
-          reconciliationDate: new Date(today),
+          reconciliationDate: new Date(dateStr),
         },
       },
     });
@@ -102,7 +156,7 @@ router.post('/', authenticateToken, requireRole('store_manager'), async (req: Re
       reconciliation = await prisma.reconciliation.create({
         data: {
           storeId: user.storeId!,
-          reconciliationDate: new Date(today),
+          reconciliationDate: new Date(dateStr),
           systemAmount,
           actualAmount,
           difference,

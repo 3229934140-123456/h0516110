@@ -76,14 +76,14 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({ order, onPrinted }) => 
         </head>
         <body>
           <div class="header">
-            <div class="store-name">${order.store?.name || '门店'}</div>
-            ${order.store?.address ? `<div style="font-size: 11px; color: #666;">${order.store.address}</div>` : ''}
-            ${order.store?.phone ? `<div style="font-size: 11px; color: #666;">电话: ${order.store.phone}</div>` : ''}
+            <div class="store-name">${order.storeName || order.store?.name || '门店'}</div>
+            ${order.storeAddress || order.store?.address ? `<div style="font-size: 11px; color: #666;">${order.storeAddress || order.store?.address}</div>` : ''}
+            ${order.storePhone || order.store?.phone ? `<div style="font-size: 11px; color: #666;">电话: ${order.storePhone || order.store?.phone}</div>` : ''}
             <div class="divider"></div>
             <div style="text-align: left;">
               <div>小票号: ${order.orderNo}</div>
               <div>时间: ${new Date(order.createdAt).toLocaleString('zh-CN')}</div>
-              <div>收银员: ${order.cashier?.name || ''}</div>
+              <div>收银员: ${order.cashierName || order.cashier?.name || ''}</div>
               ${order.customerPhone ? `<div>会员: ${order.customerPhone}</div>` : ''}
             </div>
           </div>

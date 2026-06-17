@@ -19,6 +19,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
     if (category) {
       where.category = String(category);
     }
+    where.status = 'active';
 
     const [products, total] = await Promise.all([
       prisma.product.findMany({
@@ -161,11 +162,38 @@ router.put('/:id', authenticateToken, requireRole('hq_admin'), async (req: Reque
 router.delete('/:id', authenticateToken, requireRole('hq_admin'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const productId = Number(id);
 
-    await prisma.storeProduct.deleteMany({ where: { productId: Number(id) } });
-    await prisma.product.delete({ where: { id: Number(id) } });
+    const orderItemCount = await prisma.orderItem.count({
+      where: { productId },
+    });
 
-    res.json({ success: true, message: '删除成功' });
+    const transferItemCount = await prisma.transferItem.count({
+      where: { productId },
+    });
+
+    if (orderItemCount > 0 || transferItemCount > 0) {
+      await prisma.storeProduct.updateMany({
+        where: { productId },
+        data: { stock: 0, updatedAt: new Date() },
+      });
+
+      await prisma.product.update({
+        where: { id: productId },
+        data: { status: 'inactive', updatedAt: new Date() },
+      });
+
+      return res.json({
+        success: true,
+        message: '该商品已有销售/调拨记录，已标记为停用（历史数据不受影响）',
+        softDelete: true,
+      });
+    }
+
+    await prisma.storeProduct.deleteMany({ where: { productId } });
+    await prisma.product.delete({ where: { id: productId } });
+
+    res.json({ success: true, message: '删除成功', softDelete: false });
   } catch (err) {
     console.error(err);
     res.status(500).json({ success: false, message: '删除商品失败' });

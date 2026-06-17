@@ -59,6 +59,10 @@ export interface Order {
   createdAt: string;
   cashier?: User;
   store?: Store;
+  storeName?: string;
+  storeAddress?: string;
+  storePhone?: string;
+  cashierName?: string;
 }
 
 export interface OrderItem {

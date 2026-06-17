@@ -4,7 +4,7 @@ import { authenticateToken, requireRole } from '../middleware/auth';
 
 const router = Router();
 
-router.get('/', authenticateToken, requireRole('hq_admin', 'store_manager'), async (req: Request, res: Response) => {
+router.get('/', authenticateToken, requireRole('hq_admin', 'store_manager', 'cashier'), async (req: Request, res: Response) => {
   try {
     const user = req.user!;
     const { storeId, search, category, page = 1, pageSize = 20 } = req.query;
@@ -21,10 +21,10 @@ router.get('/', authenticateToken, requireRole('hq_admin', 'store_manager'), asy
 
     const where: any = {
       storeId: targetStoreId,
+      product: { status: 'active' },
     };
 
     if (search || category) {
-      where.product = {};
       if (search) {
         where.product.OR = [
           { name: { contains: String(search) } },
@@ -102,9 +102,13 @@ router.put('/:id/promotion', authenticateToken, requireRole('store_manager'), as
       return res.status(403).json({ success: false, message: '权限不足' });
     }
 
+    const promotionValue = promotionPrice === null || promotionPrice === undefined || promotionPrice === ''
+      ? null
+      : Number(promotionPrice);
+
     const updated = await prisma.storeProduct.update({
       where: { id: Number(id) },
-      data: { promotionPrice, updatedAt: new Date() },
+      data: { promotionPrice: promotionValue, updatedAt: new Date() },
     });
 
     res.json({ success: true, data: updated });
