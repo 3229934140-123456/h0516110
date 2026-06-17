@@ -144,9 +144,10 @@ router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async
   try {
     const { id } = req.params;
     const user = req.user!;
+    const transferId = Number(id);
 
     const transfer = await prisma.transfer.findUnique({
-      where: { id: Number(id) },
+      where: { id: transferId },
       include: { items: true },
     });
 
@@ -162,29 +163,44 @@ router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async
       return res.status(400).json({ success: false, message: '调拨单状态不正确' });
     }
 
-    for (const item of transfer.items) {
-      const fromStoreProduct = await prisma.storeProduct.findUnique({
-        where: {
-          storeId_productId: {
-            storeId: transfer.fromStoreId,
-            productId: item.productId,
-          },
-        },
+    const result = await prisma.$transaction(async (tx) => {
+      const lockedTransfer = await tx.transfer.findUnique({
+        where: { id: transferId },
+        include: { items: true },
       });
-      if (!fromStoreProduct || fromStoreProduct.stock < item.quantity) {
-        return res.status(400).json({
-          success: false,
-          message: `商品 ${item.productName} 在调出门店库存不足（当前库存: ${fromStoreProduct?.stock || 0}，需调出: ${item.quantity}）`,
-        });
-      }
-    }
 
-    await prisma.$transaction(async (tx) => {
-      for (const item of transfer.items) {
-        await tx.storeProduct.updateMany({
+      if (!lockedTransfer || lockedTransfer.status !== 'pending') {
+        throw new Error('调拨单已被处理，请刷新后重试');
+      }
+
+      const insufficientItems: string[] = [];
+
+      for (const item of lockedTransfer.items) {
+        const fromStoreProduct = await tx.storeProduct.findUnique({
           where: {
-            storeId: transfer.fromStoreId,
+            storeId_productId: {
+              storeId: lockedTransfer.fromStoreId,
+              productId: item.productId,
+            },
+          },
+        });
+        if (!fromStoreProduct || fromStoreProduct.stock < item.quantity) {
+          insufficientItems.push(
+            `${item.productName}（当前库存: ${fromStoreProduct?.stock || 0}，需调出: ${item.quantity}）`
+          );
+        }
+      }
+
+      if (insufficientItems.length > 0) {
+        throw new Error(`调出门店库存不足：${insufficientItems.join('；')}，请联系调出门店补充库存后再确认`);
+      }
+
+      for (const item of lockedTransfer.items) {
+        const updated = await tx.storeProduct.updateMany({
+          where: {
+            storeId: lockedTransfer.fromStoreId,
             productId: item.productId,
+            stock: { gte: item.quantity },
           },
           data: {
             stock: { decrement: item.quantity },
@@ -192,10 +208,14 @@ router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async
           },
         });
 
+        if (updated.count === 0) {
+          throw new Error(`商品 ${item.productName} 库存不足，可能其他调拨单已占用库存，请刷新后重试`);
+        }
+
         const targetProduct = await tx.storeProduct.findUnique({
           where: {
             storeId_productId: {
-              storeId: transfer.toStoreId,
+              storeId: lockedTransfer.toStoreId,
               productId: item.productId,
             },
           },
@@ -212,7 +232,7 @@ router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async
         } else {
           await tx.storeProduct.create({
             data: {
-              storeId: transfer.toStoreId,
+              storeId: lockedTransfer.toStoreId,
               productId: item.productId,
               stock: item.quantity,
             },
@@ -220,24 +240,28 @@ router.put('/:id/accept', authenticateToken, requireRole('store_manager'), async
         }
       }
 
-      await tx.transfer.update({
-        where: { id: Number(id) },
+      const updatedTransfer = await tx.transfer.update({
+        where: { id: transferId },
         data: {
           status: 'completed',
           confirmedAt: new Date(),
         },
+        include: { items: true, fromStore: { select: { name: true } }, toStore: { select: { name: true } } },
       });
+
+      return updatedTransfer;
+    }, {
+      maxWait: 5000,
+      timeout: 10000,
     });
 
-    const updated = await prisma.transfer.findUnique({
-      where: { id: Number(id) },
-      include: { items: true, fromStore: { select: { name: true } }, toStore: { select: { name: true } } },
-    });
-
-    res.json({ success: true, data: updated });
-  } catch (err) {
+    res.json({ success: true, data: result });
+  } catch (err: any) {
     console.error(err);
-    res.status(500).json({ success: false, message: '确认调拨失败' });
+    if (err.message && (err.message.includes('库存') || err.message.includes('已被处理'))) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    res.status(500).json({ success: false, message: '确认调拨失败：' + (err.message || '未知错误') });
   }
 });
 

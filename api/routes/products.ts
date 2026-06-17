@@ -145,11 +145,23 @@ router.post('/', authenticateToken, requireRole('hq_admin'), async (req: Request
 router.put('/:id', authenticateToken, requireRole('hq_admin'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, category, unit, basePrice, image, description } = req.body;
+    const { barcode, name, category, unit, basePrice, image, description } = req.body;
+
+    if (barcode !== undefined && barcode !== null) {
+      const existing = await prisma.product.findFirst({
+        where: {
+          barcode: String(barcode),
+          id: { not: Number(id) },
+        },
+      });
+      if (existing) {
+        return res.status(400).json({ success: false, message: '新条码已被其他商品使用' });
+      }
+    }
 
     const product = await prisma.product.update({
       where: { id: Number(id) },
-      data: { name, category, unit, basePrice, image, description, updatedAt: new Date() },
+      data: { barcode, name, category, unit, basePrice, image, description, updatedAt: new Date() },
     });
 
     res.json({ success: true, data: product });

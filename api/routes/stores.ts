@@ -4,20 +4,26 @@ import { authenticateToken, requireRole } from '../middleware/auth';
 
 const router = Router();
 
-router.get('/', authenticateToken, requireRole('hq_admin'), async (req: Request, res: Response) => {
+router.get('/', authenticateToken, requireRole('hq_admin', 'store_manager', 'cashier'), async (req: Request, res: Response) => {
   try {
+    const user = req.user!;
+    const onlyOpen = user.role !== 'hq_admin';
+
+    const where: any = onlyOpen ? { status: 'open' } : {};
+
     const stores = await prisma.store.findMany({
-      include: {
+      where,
+      include: user.role === 'hq_admin' ? {
         _count: {
           select: { users: true, orders: true },
         },
-      },
+      } : undefined,
       orderBy: { id: 'asc' },
     });
 
     res.json({
       success: true,
-      data: stores.map(store => ({
+      data: stores.map((store: any) => ({
         id: store.id,
         name: store.name,
         address: store.address,
@@ -26,8 +32,10 @@ router.get('/', authenticateToken, requireRole('hq_admin'), async (req: Request,
         phone: store.phone,
         status: store.status,
         createdAt: store.createdAt.toISOString(),
-        userCount: store._count.users,
-        orderCount: store._count.orders,
+        ...(user.role === 'hq_admin' ? {
+          userCount: store._count?.users,
+          orderCount: store._count?.orders,
+        } : {}),
       })),
     });
   } catch (err) {

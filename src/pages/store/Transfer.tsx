@@ -63,22 +63,54 @@ const StoreTransfer: React.FC = () => {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [outgoingRes, incomingRes, storesRes, productsRes] = await Promise.all([
+
+      const results = await Promise.allSettled([
         api.get('/transfers', { params: { type: 'out', pageSize: 200 } }),
         api.get('/transfers', { params: { type: 'in', pageSize: 200 } }),
         api.get('/stores'),
         api.get('/store-products', { params: { pageSize: 200 } }),
       ]);
 
-      const outResult = outgoingRes.data.data;
-      const inResult = incomingRes.data.data;
-      setOutgoingTransfers(Array.isArray(outResult) ? outResult : (outResult?.list || []));
-      setIncomingTransfers(Array.isArray(inResult) ? inResult : (inResult?.list || []));
-      setStores(storesRes.data.data || []);
-      const prodResult = productsRes.data.data;
-      setProducts(Array.isArray(prodResult) ? prodResult : (prodResult?.list || []));
-    } catch (err) {
-      message.error('获取数据失败');
+      const [outgoingResult, incomingResult, storesResult, productsResult] = results;
+
+      let errorMessages: string[] = [];
+
+      if (outgoingResult.status === 'fulfilled') {
+        const result = outgoingResult.value.data.data;
+        const list = Array.isArray(result) ? result : (result?.list || []);
+        setOutgoingTransfers(list);
+      } else {
+        errorMessages.push('调拨列表(发出)');
+      }
+
+      if (incomingResult.status === 'fulfilled') {
+        const result = incomingResult.value.data.data;
+        const list = Array.isArray(result) ? result : (result?.list || []);
+        setIncomingTransfers(list);
+      } else {
+        errorMessages.push('调拨列表(收到)');
+      }
+
+      if (storesResult.status === 'fulfilled') {
+        const result = storesResult.value.data.data;
+        const list = Array.isArray(result) ? result : [];
+        const filteredStores = list.filter((s: any) => s.status === 'open');
+        setStores(filteredStores);
+      } else {
+        errorMessages.push('门店列表');
+      }
+
+      if (productsResult.status === 'fulfilled') {
+        const result = productsResult.value.data.data;
+        const list = Array.isArray(result) ? result : (result?.list || []);
+        setProducts(list);
+      } else {
+        errorMessages.push('商品列表');
+      }
+
+      if (errorMessages.length > 0) {
+        message.warning(`以下数据加载失败：${errorMessages.join('、')}，请刷新重试`);
+      }
     } finally {
       setLoading(false);
     }
@@ -155,21 +187,23 @@ const StoreTransfer: React.FC = () => {
 
   const handleAccept = async (transferId: number) => {
     try {
-      await api.post(`/transfers/${transferId}/accept`);
+      await api.put(`/transfers/${transferId}/accept`);
       message.success('已确认接受调拨');
       fetchData();
     } catch (err: any) {
       message.error(err.response?.data?.message || '操作失败');
+      fetchData();
     }
   };
 
   const handleReject = async (transferId: number) => {
     try {
-      await api.post(`/transfers/${transferId}/reject`);
+      await api.put(`/transfers/${transferId}/reject`);
       message.success('已拒绝调拨');
       fetchData();
     } catch (err: any) {
       message.error(err.response?.data?.message || '操作失败');
+      fetchData();
     }
   };
 
